@@ -125,7 +125,7 @@ select,input[type=text],input:not([type]){border:1px solid var(--bd2);border-rad
 .c-due{width:128px;flex-shrink:0;text-align:center;font-size:12px;white-space:nowrap}
 .c-seq{width:34px;flex-shrink:0;text-align:center;color:var(--tx3);font-size:12px}
 .c-person{width:110px}
-.c-status{width:98px;flex-shrink:0}
+.c-status{width:122px;flex-shrink:0}
 .c-report{flex:1;min-width:0;display:flex;align-items:flex-start;gap:4px}
 .c-report .rtext{flex:1;font-size:12px;color:var(--tx2);outline:none;min-height:18px}
 .c-act{width:26px;display:flex;align-items:center;justify-content:center}
@@ -137,6 +137,14 @@ select,input[type=text],input:not([type]){border:1px solid var(--bd2);border-rad
 .badge.done{background:var(--green-bg);color:var(--green-tx)}
 .delay-count{display:inline-flex;align-items:center;gap:2px;background:var(--amber-bg);color:var(--amber-tx);border-radius:10px;padding:1px 6px;font-size:10px;margin-left:4px;cursor:pointer;border:none;font-family:inherit;vertical-align:middle}
 .delay-count:hover{opacity:.8}
+.created-lbl{font-size:10px;color:var(--tx3);margin-top:3px;white-space:nowrap}
+.days-badge{display:block;width:100%;box-sizing:border-box;text-align:center;border-radius:6px;padding:3px 0;margin-top:4px;font-size:17px;font-weight:500;line-height:1.2}
+.days-badge .dn{font-size:11px;font-weight:400}
+.days-lv0{background:var(--sur1);color:var(--tx3)}
+.days-lv1{background:#FAEEDA;color:#854F0B}
+.days-lv2{background:#FAC775;color:#633806}
+.days-lv3{background:#F0997B;color:#712B13}
+.days-lv4{background:#A32D2D;color:#FCEBEB}
 .delay-hist-row{padding:8px 16px;background:var(--sur1);border-bottom:1px solid var(--bd);font-size:12px;color:var(--tx2)}
 .delay-hist-row .dh-title{font-size:11px;color:var(--tx3);margin-bottom:6px}
 .delay-hist-row .dh-episode{margin-bottom:6px}
@@ -174,10 +182,6 @@ select,input[type=text],input:not([type]){border:1px solid var(--bd2);border-rad
 .mini-hd{font-size:11px;color:var(--tx3);margin:12px 0 6px}
 .person-list-row{display:flex;justify-content:space-between;align-items:center;padding:7px 0;border-bottom:1px solid var(--bd)}
 .person-list-row:last-child{border-bottom:none}
-.eff-table{width:100%;border-collapse:collapse;font-size:12px}
-.eff-table th{text-align:left;color:var(--tx3);font-weight:500;padding:6px 8px;border-bottom:1px solid var(--bd2);white-space:nowrap}
-.eff-table td{padding:7px 8px;border-bottom:1px solid var(--bd);white-space:nowrap}
-.eff-table tr:last-child td{border-bottom:none}
 
 .gate-screen{max-width:420px;margin:80px auto;text-align:center;padding:30px}
 .gate-screen input{width:100%;padding:10px;margin:10px 0;border-radius:var(--radius);border:1px solid var(--bd2)}
@@ -217,7 +221,7 @@ select,input[type=text],input:not([type]){border:1px solid var(--bd2);border-rad
    （建議格式：YYYY-MM-DD-序號，同一天多次部署用序號區分）。
    這是「版本自動偵測」機制比對新舊版本的唯一依據，忘記更新的話，
    即使部署了新程式碼，使用者端也不會被提示要重新整理。 */
-const APP_VERSION = "26.10.01";
+const APP_VERSION = "26.11.01";
 
 const ADMIN_EMAIL = "richard1045745003@gmail.com";
 const ADMIN_NICKNAME = "Richard"; /* 管理員本人也是部門成員，可被指派為責任人 */
@@ -327,7 +331,7 @@ function isoToDue(iso){
 /* 統一的「不可早於今天」防呆：回傳一個保證不早於今天的 YYYY/MM/DD 字串 */
 function clampDueNotPast(isoVal){
   if(!isoVal || isoVal < todayISO()){
-    if(isoVal) toast("截止日期不能早於今天，已自動調整為今天");
+    if(isoVal) toast("完成日期不能早於今天，已自動調整為今天");
     return todayDueDefault();
   }
   return isoToDue(isoVal);
@@ -553,6 +557,7 @@ function pushUserRecord(uid, dataOrNull){
   p.catch(e=>toast("儲存失敗，請檢查網路"));
 }
 
+let _backfillDone=false;
 let dataReady=false, usersReady=false, usersListenerAttached=false, dataListenerAttached=false;
 let _dataHadFirstLoad=false, _usersHadFirstLoad=false;
 function _maybeReady(){
@@ -572,7 +577,20 @@ function _maybeReady(){
      改成只要目前身份「需要任務資料」且已經 ready，就確保計時器有啟動；
      startPeriodicStatusCheck() 內部本身有防重複啟動的判斷，可以放心每次都呼叫。 */
   if(needsData && fbReady){ startPeriodicStatusCheck(); }
+  /* 舊任務補建檔日：只由管理員的電腦在資料讀取完成後執行一次，
+     避免多台電腦同時補、互相覆蓋；補完後所有人看到的都是同一個日期 */
+  if(currentUser && currentUser.isAdmin && dataReady && !_backfillDone){ _backfillDone=true; backfillCreatedAt(); }
   renderApp();
+}
+
+/* 把還沒有 createdAt(建檔日)的舊任務一律補上「今天」，從過渡期開始起算已處理天數。
+   寫回時沿用「先確認資料庫裡還存在才寫入」的安全做法，不會把剛被刪除的任務救活。 */
+function backfillCreatedAt(){
+  const iso=new Date().toISOString();
+  let n=0;
+  TASKS.forEach(t=>{ if(!t.createdAt){ t.createdAt=iso; n++; _writeRecomputedIfExists("TASKS/"+(t._fbKey||t.id), _stripFbKey(t), "task", t.id); } });
+  GENERAL.forEach(t=>{ if(!t.createdAt){ t.createdAt=iso; n++; _writeRecomputedIfExists("GENERAL/"+(t._fbKey||t.id), _stripFbKey(t), "general", t.id); } });
+  if(n>0) renderApp();
 }
 
 /* 定時重新檢查延誤狀態：
@@ -747,7 +765,7 @@ function taskTableHeaderHtml(withSeq){
   return `<div class="t-row hd-row">
     ${withSeq?`<div class="t-cell c-seq">序號</div>`:""}
     <div class="t-cell c-task">作業內容</div>
-    <div class="t-cell c-due">截止日期</div>
+    <div class="t-cell c-due">完成日期</div>
     <div class="t-cell c-person">責任人</div>
     <div class="t-cell c-status">執行狀態</div>
     <div class="t-cell c-report">執行情況說明</div>
@@ -860,7 +878,7 @@ function statusCellHtml(t,kind,projId){
     <option value="延誤" ${t.status==="延誤"?"selected":""}>延誤</option>
     <option value="完成" ${t.status==="完成"?"selected":""}>完成（歸檔）</option>
   </select>`;
-  return badge + delayCountBadgeHtml(t,kind);
+  return badge + daysBadgeHtml(t) + delayCountBadgeHtml(t,kind);
 }
 /* 曾延誤過的任務，狀態欄位旁多一個可點擊的小角標「曾延誤 N 次」，所有登入者皆可見；
    N 是「延誤事件次數」(_delayEpisode)，不是異動筆數——同一次事件期間不管改了幾次日期都算 1 次。
@@ -870,10 +888,31 @@ function delayCountBadgeHtml(t,kind){
   if(!n) return "";
   return `<button type="button" class="delay-count no-print" onclick="toggleKey('delayhist_${kind}_${t.id}',true)" title="點擊查看展延歷史">曾延誤 ${n} 次</button>`;
 }
+/* 已處理天數：從建檔日(createdAt)算到今天，用「日期」相減(不看時分秒)，跨年也正確。
+   每 3 天升一級顏色(0-2/3-5/6-8/9-11/12+)，12 天以上封頂；沒有建檔日的任務不顯示。 */
+function daysSinceCreated(t){
+  if(!t.createdAt) return null;
+  const c=new Date(t.createdAt); if(isNaN(c.getTime())) return null;
+  const n=new Date();
+  const a=new Date(c.getFullYear(),c.getMonth(),c.getDate()).getTime();
+  const b=new Date(n.getFullYear(),n.getMonth(),n.getDate()).getTime();
+  return Math.max(0,Math.round((b-a)/86400000));
+}
+function daysBadgeHtml(t){
+  const d=daysSinceCreated(t); if(d===null) return "";
+  const lv=Math.min(4,Math.floor(d/3));
+  return `<div class="days-badge days-lv${lv} no-print" title="從建檔日起算已處理天數">${d}<span class="dn"> 天</span></div>`;
+}
+function createdLabelHtml(t){
+  if(!t.createdAt) return "";
+  const c=new Date(t.createdAt); if(isNaN(c.getTime())) return "";
+  const p=n=>String(n).padStart(2,"0");
+  return `<div class="created-lbl no-print">建檔 ${c.getFullYear()}/${p(c.getMonth()+1)}/${p(c.getDate())}</div>`;
+}
 function fmtDelayAt(iso){
   const d=new Date(iso); if(isNaN(d.getTime())) return "";
   const p=n=>String(n).padStart(2,"0");
-  return `${p(d.getMonth()+1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  return `${d.getFullYear()}/${p(d.getMonth()+1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 /* 展延歷史明細：只有展開時才渲染這一整列，收合時不佔畫面空間。
    依 episode 分組顯示「第 N 次延誤」，組內依時間先後列出每一筆異動；
@@ -925,6 +964,7 @@ function taskRowHtml(t, kind, projId, displayNo){
     <div class="t-cell c-due">
       <input type="date" class="due-input no-print" min="${todayISO()}" value="${dueToISO(t.due)}" onchange="updateExistingDue('${kind}','${t.id}',this.value)">
       <span class="print-only-text">${esc(t.due)||"—"}</span>
+      ${createdLabelHtml(t)}
     </div>
     <div class="t-cell c-person">
       ${personsHtml}
@@ -935,7 +975,7 @@ function taskRowHtml(t, kind, projId, displayNo){
       <div class="rtext" contenteditable="true" spellcheck="false" data-field="report">${esc(t.report)}</div>
       <button class="upd-btn" onclick="clearReport('${kind}','${t.id}')">更新</button>
     </div>
-    <div class="t-cell c-act"><button class="del-btn" onclick="deleteTask('${kind}','${t.id}')">✕</button></div>
+    <div class="t-cell c-act">${(currentUser&&currentUser.isAdmin)?`<button class="del-btn" onclick="deleteTask('${kind}','${t.id}')">✕</button>`:""}</div>
   </div>${delayHistPanelHtml(t,kind)}`;
 }
 
@@ -1163,14 +1203,17 @@ function deleteProject(projId){
 function openHistory(scopeId){
   const entries = HISTORY[scopeId] || [];
   const isAdmin = currentUser && currentUser.isAdmin;
+  /* 項次：依歸檔先後由 1 開始編號，畫面上最新歸檔的排最上面、項次最大，
+     一打開就能看到這個專案已經完成幾項作業（取消歸檔後，後面的號碼會自動往前補） */
   const rows = entries.map((e,idx)=>`<tr>
+    <td>${idx+1}</td>
     <td>${esc(e.wiLabel||"")}</td>
     <td>${esc(e.task)}</td>
     <td>${esc(e.completedDate)}</td>
     <td>${esc((e.persons||[]).join("、"))}</td>
     <td>${esc(e.report||"—")}</td>
     ${isAdmin?`<td><button onclick="unarchiveHistoryEntry('${scopeId}','${e._key||idx}')">取消歸檔</button></td>`:""}
-  </tr>`).join("");
+  </tr>`).reverse().join("");
   const title = scopeId==="__general" ? "一般事務工作 歷程" : ((PROJECTS.find(p=>p.id===scopeId)||{}).name||scopeId)+" 歷程";
   /* 「一般事務工作」沒有像「開發專案」那樣可以整個刪除、連帶清掉歷程的操作，
      只能靠一筆一筆「取消歸檔→刪除」才能清空，非常不合理，所以只針對這個
@@ -1182,8 +1225,8 @@ function openHistory(scopeId){
     <div class="modal-hd"><span>${title}</span>${clearAllBtn}<button onclick="closeModal()">關閉</button></div>
     <div class="modal-body">
       <table class="hist-table">
-        <thead><tr><th>工作項目</th><th>作業內容</th><th>完成日期</th><th>責任人</th><th>執行情況說明</th>${isAdmin?"<th></th>":""}</tr></thead>
-        <tbody>${rows || `<tr><td colspan="${isAdmin?6:5}" style="color:var(--tx3)">尚無歷程紀錄</td></tr>`}</tbody>
+        <thead><tr><th>項次</th><th>工作項目</th><th>作業內容</th><th>完成日期</th><th>責任人</th><th>執行情況說明</th>${isAdmin?"<th></th>":""}</tr></thead>
+        <tbody>${rows || `<tr><td colspan="${isAdmin?7:6}" style="color:var(--tx3)">尚無歷程紀錄</td></tr>`}</tbody>
       </table>
     </div>`);
 }
@@ -1275,85 +1318,6 @@ function removeUser(k){
 }
 
 /* ============================================================
-   工作效率報表（管理員專用）
-   ------------------------------------------------------------
-   只保留三個指標（管理層確認：工程師已養成提早關注時程、提前提出展延的習慣，
-   準時率／平均延誤次數／平均處理天數已無法反映真實貢獻，貢獻度也因為任務難度、
-   職務代理等因素無法公平量化，所以不做）：
-   - 目前任務量：目前還在跑的任務（TASKS+GENERAL）
-   - 已完成任務數：歷程(HISTORY)裡的歸檔任務
-   - 累積延誤次數：目前任務的 _delayEpisode ＋ 歷程任務歸檔時保留的 delayEpisode
-   - 每週平均完成數：過去 28 天(滾動，含今天)內歸檔的任務數 ÷ 4，用來讓管理員與工程師
-     對照「實際每週消化多少案子」。完成日期是管理員按「完成(歸檔)」的日期；
-     若清除歷程或刪除專案，這段期間的完成數也會跟著減少。
-   多人指派的任務，三個數字一律「均分」計入每個指派人（2 人指派算每人 0.5）。
-   顯示名單以「帳號管理」目前已核准的工程師為準（管理員不列入，被移除者連同數字消失）。
-   ============================================================ */
-function computeEfficiencyStats(){
-  const stats = {};
-  function ensure(name){
-    if(!stats[name]) stats[name]={openCount:0, completedCount:0, delayTotal:0, recentDone:0};
-    return stats[name];
-  }
-  /* 目前手上還在跑的任務：任務量 ＋ 目前已累積的延誤次數 */
-  TASKS.concat(GENERAL).forEach(t=>{
-    const persons=(t.persons||[]);
-    if(!persons.length) return;
-    const w=1/persons.length;
-    persons.forEach(p=>{
-      const s=ensure(p);
-      s.openCount += w;
-      s.delayTotal += (t._delayEpisode||0)*w;
-    });
-  });
-  /* 已完成（歸檔）的任務：完成數 ＋ 歸檔時保留的延誤次數 ＋ 近 28 天完成數 */
-  const todayMid=new Date(); todayMid.setHours(0,0,0,0);
-  const cutoff=todayMid.getTime()-27*86400000; /* 含今天共 28 天 */
-  Object.keys(HISTORY).forEach(scopeId=>{
-    (HISTORY[scopeId]||[]).forEach(h=>{
-      const persons=(h.persons||[]);
-      if(!persons.length) return;
-      const w=1/persons.length;
-      const doneDt=parseDue(h.completedDate);
-      persons.forEach(p=>{
-        const s=ensure(p);
-        s.completedCount += w;
-        s.delayTotal += (h.delayEpisode||0)*w;
-        if(doneDt && doneDt.getTime()>=cutoff && doneDt.getTime()<=todayMid.getTime()) s.recentDone += w;
-      });
-    });
-  });
-  return stats;
-}
-function round1(n){ return Math.round(n*10)/10; }
-function openEfficiencyPanel(){
-  if(!currentUser||!currentUser.isAdmin) return;
-  const stats=computeEfficiencyStats();
-  /* 顯示名單以「帳號管理」目前已核准的工程師為準：管理員本來就不在核准名單裡所以不會出現；
-     0 任務的工程師也會顯示一列；被移除的人連同歷史數字一併消失（管理層確認過的設計）。 */
-  const names = Object.values(USERS).filter(u=>u.status==="approved").map(u=>u.nickname).sort((a,b)=>a.localeCompare(b,"zh-Hant"));
-  const zero = {openCount:0, completedCount:0, delayTotal:0, recentDone:0};
-  const rows = names.length ? names.map(name=>{
-    const s=stats[name]||zero;
-    return `<tr>
-      <td>${esc(name)}</td>
-      <td>${round1(s.openCount)}</td>
-      <td>${round1(s.completedCount)}</td>
-      <td>${round1(s.delayTotal)}</td>
-      <td>${round1(s.recentDone/4)}</td>
-    </tr>`;
-  }).join("") : `<tr><td colspan="5" style="color:var(--tx3);font-size:12px;padding:10px 0">目前沒有已核准的工程師</td></tr>`;
-  showModal(`
-    <div class="modal-hd"><span>工作效率報表</span><button onclick="closeModal()">關閉</button></div>
-    <div class="modal-body">
-      <table class="eff-table">
-        <thead><tr><th>姓名</th><th>目前任務量</th><th>已完成任務數</th><th>累積延誤次數</th><th>每週平均完成數</th></tr></thead>
-        <tbody>${rows}</tbody>
-      </table>
-    </div>`);
-}
-
-/* ============================================================
    人員挑選 popover
    ============================================================ */
 function openPersonPicker(evt,kind,taskId){
@@ -1390,6 +1354,7 @@ function removePerson(kind,taskId,idx){
    任務動作（新增作業已改用 startAddTask/confirmAddTask/cancelAddTask 草稿機制）
    ============================================================ */
 function deleteTask(kind,id){
+  if(!currentUser||!currentUser.isAdmin) return; /* 刪除任務僅限管理員 */
   if(!confirm("確定要刪除這筆任務？")) return;
   if(kind==="general"){
     const t=GENERAL.find(x=>String(x.id)===String(id));
@@ -1549,8 +1514,7 @@ function renderHeader(){
     <div class="admin-btn">
       <button onclick="openAdminPanel()">⚙ 管理</button>
       ${pc>0?`<span class="admin-badge">${pc}</span>`:""}
-    </div>
-    <button onclick="openEfficiencyPanel()">📊 效率報表</button>` : "";
+    </div>` : "";
   return `<div class="card top-card">
     <div class="top-row">
       <div>
