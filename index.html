@@ -137,17 +137,6 @@ select,input[type=text],input:not([type]){border:1px solid var(--bd2);border-rad
 .badge.done{background:var(--green-bg);color:var(--green-tx)}
 .delay-count{display:inline-flex;align-items:center;gap:2px;background:var(--amber-bg);color:var(--amber-tx);border-radius:10px;padding:1px 6px;font-size:10px;margin-left:4px;cursor:pointer;border:none;font-family:inherit;vertical-align:middle}
 .delay-count:hover{opacity:.8}
-.rate-legend{font-size:11px;color:var(--tx3);margin-bottom:10px;line-height:1.6}
-.rate-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;border-top:1px solid var(--bd)}
-.rate-name{font-size:13px;min-width:60px}
-.rate-opts{display:flex;gap:6px}
-.rate-opt{min-width:38px;padding:6px 0;border:1px solid var(--bd2);border-radius:8px;background:var(--sur);font-size:14px;cursor:pointer}
-.rate-opt.on{background:#1f2937;color:#fff;border-color:#1f2937}
-.perf-table{width:100%;border-collapse:collapse;font-size:13px}
-.perf-table th{text-align:center;color:var(--tx3);font-weight:500;padding:6px 8px;border-bottom:1px solid var(--bd2);white-space:nowrap}
-.perf-table td{text-align:center;padding:7px 8px;border-bottom:1px solid var(--bd);white-space:nowrap}
-.perf-table td:first-child,.perf-table th:first-child{text-align:left}
-.perf-table tr.perf-sum td{font-weight:600;background:var(--sur1)}
 .created-lbl{font-size:10px;color:var(--tx3);margin-top:3px;white-space:nowrap}
 .days-badge{display:block;width:100%;box-sizing:border-box;text-align:center;border-radius:6px;padding:3px 0;margin-top:4px;font-size:17px;font-weight:500;line-height:1.2}
 .days-badge .dn{font-size:11px;font-weight:400}
@@ -232,7 +221,7 @@ select,input[type=text],input:not([type]){border:1px solid var(--bd2);border-rad
    （建議格式：YYYY-MM-DD-序號，同一天多次部署用序號區分）。
    這是「版本自動偵測」機制比對新舊版本的唯一依據，忘記更新的話，
    即使部署了新程式碼，使用者端也不會被提示要重新整理。 */
-const APP_VERSION = "26.11.02";
+const APP_VERSION = "26.11.01";
 
 const ADMIN_EMAIL = "richard1045745003@gmail.com";
 const ADMIN_NICKNAME = "Richard"; /* 管理員本人也是部門成員，可被指派為責任人 */
@@ -436,9 +425,6 @@ const _db   = firebase.database();
 
 const _dataRef  = _db.ref("taskSystemV2/data");
 const _usersRef = _db.ref("taskSystemV2/users");
-/* 績效評分故意放在 data 節點之外：_dataRef 有一個監聽整個 data 的即時同步，
-   分數放在這裡，管理員評分/歸零時就不會觸發所有人畫面的重新同步，也不會牽動任務/歷程的同步機制 */
-const _ratingsRef = _db.ref("taskSystemV2/ratings");
 
 let _online = true; /* 真實連線狀態偵測的結果，預設先假設為已連線 */
 
@@ -572,7 +558,6 @@ function pushUserRecord(uid, dataOrNull){
 }
 
 let _backfillDone=false;
-let _ratingCtx=null; /* 評價視窗開啟中的任務資訊；非 null 代表目前正在評價 */
 let dataReady=false, usersReady=false, usersListenerAttached=false, dataListenerAttached=false;
 let _dataHadFirstLoad=false, _usersHadFirstLoad=false;
 function _maybeReady(){
@@ -954,7 +939,14 @@ function delayHistPanelHtml(t,kind){
 function adminChangeStatus(kind,projId,id,newStatus){
   if(!currentUser||!currentUser.isAdmin) return;
   if(newStatus==="完成"){
-    openRatingModal(kind,projId,id); /* 先評價，確認後才歸檔；沒有責任人的任務在裡面直接走原本的確認流程 */
+    if(!confirm("確定要將此任務標記為完成嗎？完成後會從清單移除，改存入「歷程」。")){
+      /* 使用者取消：瀏覽器已經把下拉選單「視覺上」切到完成了，
+         強制重繪一次，換上全新的下拉選單元素，恢復顯示真實狀態，
+         避免舊的選單元素卡在不一致的狀態、後續選擇都沒反應 */
+      renderApp();
+      return;
+    }
+    adminComplete(kind,projId,id);
   } else {
     adminSetStatus(kind,id,newStatus);
   }
@@ -1264,7 +1256,6 @@ function unarchiveHistoryEntry(scopeId, entryKey){
   if(idx<0) return;
   const e = list[idx];
   if(!confirm(`確定要將「${e.task}」從歷程復原回作業清單嗎？`)) return;
-  if(e.ratingId) deleteRatingGroup(e.ratingId); /* 對應的績效分數一併刪除，重新歸檔時再重評 */
 
   if(scopeId==="__general"){
     const t = {id:newDataId("GENERAL"), task:e.task, due:todayDueDefault(), persons:e.persons||[], report:e.report||"", status:"待執行", delayLocked:false, createdAt:new Date().toISOString()};
@@ -1292,11 +1283,7 @@ function showModal(inner){
   if(!m){ m=document.createElement("div"); m.id="modal-root"; document.body.appendChild(m); }
   m.innerHTML = `<div class="modal-mask" onclick="if(event.target===this)closeModal()"><div class="modal-box">${inner}</div></div>`;
 }
-function closeModal(){
-  const m=document.getElementById("modal-root"); if(m) m.innerHTML="";
-  /* 評價視窗被取消/點背景關掉：下拉選單視覺上已切到「完成」，重繪一次恢復真實狀態 */
-  if(_ratingCtx){ _ratingCtx=null; renderApp(); }
-}
+function closeModal(){ const m=document.getElementById("modal-root"); if(m) m.innerHTML=""; }
 
 function openAdminPanel(){
   const pending = Object.entries(USERS).filter(([k,u])=>u.status==="pending");
@@ -1326,166 +1313,8 @@ function openAdminPanel(){
 function approveUser(k){ if(USERS[k]){ USERS[k].status="approved"; USERS[k].approvedAt=todayStr(); pushUserRecord(k, USERS[k]); openAdminPanel(); renderApp(); toast("已核准"); } }
 function rejectUser(k){ if(USERS[k]){ delete USERS[k]; pushUserRecord(k, null); openAdminPanel(); renderApp(); toast("已拒絕"); } }
 function removeUser(k){
-  if(!confirm("確定要移除這位工程師的編輯權限嗎？\n此人的績效分數也會一併刪除，無法復原。")) return;
-  if(USERS[k]){
-    const nick=USERS[k].nickname;
-    delete USERS[k]; pushUserRecord(k, null); openAdminPanel(); renderApp(); toast("已移除");
-    if(nick) deleteRatingsForPerson(nick);
-  }
-}
-
-/* ============================================================
-   績效評價（管理員專用）
-   ------------------------------------------------------------
-   - 按「完成（歸檔）」先跳評價視窗，每位責任人各評一次(-1/0/1/2/3)，沒評完不能歸檔；
-     管理員本人(ADMIN_NICKNAME)不列入評價；沒有其他責任人的任務直接走原本的歸檔確認。
-   - 分數存在 taskSystemV2/ratings（獨立於 data 節點之外）：
-       records/{ratingId} = {completedAt(ISO), task, items:{0:{person,score},...}}
-       resets/{key}       = ISO 時間字串（每次「歸零」記下一個時間點，不刪任何分數）
-   - 歷程紀錄裡存 ratingId，取消歸檔時據此刪除對應分數；專案刪除/歷程清除不影響分數。
-   - 績效視窗：每位已核准工程師列出各分數次數，最後加總「合計筆數／總分／平均」，
-     可切換期別（本期／上一期…）；移除工程師帳號時，一併刪除他的分數。
-   ============================================================ */
-function newRatingId(){ return _ratingsRef.child("records").push().key; }
-function saveRatings(ratingId, taskText, ratings){
-  const items={};
-  ratings.forEach((r,i)=>{ items[i]={person:r.person, score:r.score}; });
-  return _ratingsRef.child("records/"+ratingId).set({completedAt:new Date().toISOString(), task:taskText||"", items:items});
-}
-function deleteRatingGroup(ratingId){
-  _ratingsRef.child("records/"+ratingId).remove().catch(()=>toast("績效分數刪除失敗，請檢查網路"));
-}
-function deleteRatingsForPerson(name){
-  _ratingsRef.child("records").once("value").then(function(snap){
-    const v=snap.val()||{}, upd={};
-    Object.keys(v).forEach(gid=>{
-      const items=v[gid].items||{};
-      Object.keys(items).forEach(ik=>{ if(items[ik]&&items[ik].person===name) upd[gid+"/items/"+ik]=null; });
-    });
-    if(Object.keys(upd).length) return _ratingsRef.child("records").update(upd);
-  }).catch(()=>toast("績效分數刪除失敗，請檢查網路"));
-}
-
-function openRatingModal(kind,projId,id){
-  const t=findTaskList(kind).find(x=>String(x.id)===String(id));
-  if(!t){ renderApp(); return; }
-  const persons=(t.persons||[]).filter(p=>p && p!==ADMIN_NICKNAME);
-  if(!persons.length){
-    /* 沒有需要評價的責任人：維持原本的歸檔確認流程 */
-    if(!confirm("確定要將此任務標記為完成嗎？完成後會從清單移除，改存入「歷程」。")){
-      renderApp(); /* 取消：下拉選單視覺上已切到完成，重繪恢復真實狀態 */
-      return;
-    }
-    adminComplete(kind,projId,id);
-    return;
-  }
-  _ratingCtx={kind:kind,projId:projId,id:id,persons:persons,scores:{}};
-  const rows=persons.map((p,i)=>`<div class="rate-row"><span class="rate-name">${esc(p)}</span><span class="rate-opts">${
-    [-1,0,1,2,3].map(v=>`<button type="button" class="rate-opt" data-i="${i}" data-v="${v}" onclick="pickRating(${i},${v})">${v}</button>`).join("")
-  }</span></div>`).join("");
-  showModal(`
-    <div class="modal-hd"><span>完成歸檔・績效評價</span><button onclick="closeModal()">取消</button></div>
-    <div class="modal-body">
-      <div style="font-size:12px;color:var(--tx2);margin-bottom:6px;line-height:1.6">${esc(t.task)}</div>
-      <div class="rate-legend">-1 有明顯缺失　0 未達預期　1 符合預期　2 優於預期　3 表現優異</div>
-      ${rows}
-      <div style="text-align:right;margin-top:14px"><button id="ratingOk" class="primary" disabled onclick="confirmRating()">確認歸檔</button></div>
-    </div>`);
-}
-function pickRating(i,v){
-  if(!_ratingCtx) return;
-  _ratingCtx.scores[i]=v;
-  document.querySelectorAll('.rate-opt[data-i="'+i+'"]').forEach(b=>b.classList.toggle("on", Number(b.dataset.v)===v));
-  const all=_ratingCtx.persons.every((p,k)=>typeof _ratingCtx.scores[k]==="number");
-  const ok=document.getElementById("ratingOk"); if(ok) ok.disabled=!all;
-}
-function confirmRating(){
-  const c=_ratingCtx; if(!c) return;
-  const items=c.persons.map((p,i)=>({person:p, score:c.scores[i]}));
-  if(items.some(x=>typeof x.score!=="number")){ toast("請為每位責任人選擇評價"); return; }
-  _ratingCtx=null; /* 先清掉，closeModal 才不會把它當成「取消」而重繪 */
-  closeModal();
-  adminComplete(c.kind,c.projId,c.id,items);
-}
-
-let _perf=null;
-function openPerformancePanel(){
-  if(!currentUser||!currentUser.isAdmin) return;
-  _ratingsRef.once("value").then(function(snap){
-    const v=snap.val()||{};
-    const ro=v.resets||{};
-    const resets=Object.keys(ro).map(k=>({key:k,at:ro[k]})).filter(r=>r.at).sort((a,b)=>a.at<b.at?-1:1);
-    _perf={records:v.records||{}, resets:resets, sel:resets.length};
-    renderPerformance();
-  }).catch(()=>toast("讀取績效資料失敗，請檢查網路"));
-}
-function perfDay(iso){
-  const d=new Date(iso); if(isNaN(d.getTime())) return "";
-  const p=n=>String(n).padStart(2,"0");
-  return `${d.getFullYear()}/${p(d.getMonth()+1)}/${p(d.getDate())}`;
-}
-function perfPeriodLabel(i){
-  const n=_perf.resets.length;
-  const a = i===0 ? "起算" : perfDay(_perf.resets[i-1].at);
-  const b = i===n ? "至今" : perfDay(_perf.resets[i].at);
-  return `${a}～${b}${i===n?"（本期）":""}`;
-}
-function perfCounts(name,startIso,endIso){
-  const c={"-1":0,"0":0,"1":0,"2":0,"3":0};
-  Object.keys(_perf.records).forEach(gid=>{
-    const g=_perf.records[gid]||{}, at=g.completedAt||"";
-    if(startIso && at<startIso) return;
-    if(endIso && at>=endIso) return;
-    Object.values(g.items||{}).forEach(it=>{ if(it && it.person===name && c[String(it.score)]!==undefined) c[String(it.score)]++; });
-  });
-  return c;
-}
-function setPerfPeriod(i){ _perf.sel=Number(i); renderPerformance(); }
-function renderPerformance(){
-  const n=_perf.resets.length, sel=_perf.sel;
-  const startIso = sel===0 ? "" : _perf.resets[sel-1].at;
-  const endIso   = sel===n ? "" : _perf.resets[sel].at;
-  /* 名單與「帳號管理」已核准的工程師同步；管理員不列入；被移除者不再顯示 */
-  const names=Object.values(USERS).filter(u=>u.status==="approved").map(u=>u.nickname).sort((a,b)=>a.localeCompare(b,"zh-Hant"));
-  const stats=names.map(nm=>{
-    const c=perfCounts(nm,startIso,endIso);
-    let cnt=0,sum=0; [-1,0,1,2,3].forEach(v=>{ cnt+=c[String(v)]; sum+=v*c[String(v)]; });
-    return {c:c,cnt:cnt,sum:sum};
-  });
-  const opts=[]; for(let i=n;i>=0;i--) opts.push(`<option value="${i}" ${i===sel?"selected":""}>${perfPeriodLabel(i)}</option>`);
-  const head=names.map(nm=>`<th>${esc(nm)}</th>`).join("");
-  const scoreRows=[-1,0,1,2,3].map(v=>`<tr><td>${v}</td>${stats.map(x=>`<td>${x.c[String(v)]}</td>`).join("")}</tr>`).join("");
-  const total=`<tr class="perf-sum"><td>合計筆數</td>${stats.map(x=>`<td>${x.cnt}</td>`).join("")}</tr>
-    <tr class="perf-sum"><td>總分</td>${stats.map(x=>`<td>${x.sum}</td>`).join("")}</tr>
-    <tr class="perf-sum"><td>平均</td>${stats.map(x=>`<td>${x.cnt?(x.sum/x.cnt).toFixed(2):"—"}</td>`).join("")}</tr>`;
-  showModal(`
-    <div class="modal-hd"><span>績效</span><button onclick="closeModal()">關閉</button></div>
-    <div class="modal-body">
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px">
-        <select onchange="setPerfPeriod(this.value)">${opts.join("")}</select>
-        <button onclick="resetPerformance()">歸零</button>
-        ${n>0?`<button onclick="undoResetPerformance()">撤銷上一次歸零</button>`:""}
-      </div>
-      <div style="font-size:11px;color:var(--tx3);margin-bottom:8px">-1 有明顯缺失　0 未達預期　1 符合預期　2 優於預期　3 表現優異（表格為各分數的筆數）</div>
-      ${names.length?`<table class="perf-table"><thead><tr><th>分數</th>${head}</tr></thead><tbody>${scoreRows}${total}</tbody></table>`
-        :`<div style="color:var(--tx3);font-size:12px">目前沒有已核准的工程師</div>`}
-    </div>`);
-}
-function resetPerformance(){
-  if(!currentUser||!currentUser.isAdmin) return;
-  if(!confirm("確定要歸零嗎？\n\n不會刪除任何分數：目前這一期會保留為「上一期」，從現在起重新累積。")) return;
-  _ratingsRef.child("resets").push(new Date().toISOString())
-    .then(()=>{ openPerformancePanel(); toast("已歸零，開始新的一期"); })
-    .catch(()=>toast("歸零失敗，請檢查網路"));
-}
-function undoResetPerformance(){
-  if(!currentUser||!currentUser.isAdmin) return;
-  if(!_perf||!_perf.resets.length) return;
-  const last=_perf.resets[_perf.resets.length-1];
-  if(!confirm(`確定要撤銷 ${perfDay(last.at)} 的歸零嗎？\n撤銷後，那次歸零之後的分數會併回上一期。`)) return;
-  _ratingsRef.child("resets/"+last.key).remove()
-    .then(()=>{ openPerformancePanel(); toast("已撤銷上一次歸零"); })
-    .catch(()=>toast("撤銷失敗，請檢查網路"));
+  if(!confirm("確定要移除這位工程師的編輯權限嗎？")) return;
+  if(USERS[k]){ delete USERS[k]; pushUserRecord(k, null); openAdminPanel(); renderApp(); toast("已移除"); }
 }
 
 /* ============================================================
@@ -1581,7 +1410,7 @@ function adminSetStatus(kind,id,newStatus){
   const t=findTaskList(kind).find(x=>String(x.id)===String(id));
   if(t){ t.status=newStatus; t.delayLocked=(newStatus==="延誤"); if(kind==="general") writeExistingGeneral(t); else writeExistingTask(t); renderApp(); }
 }
-function adminComplete(kind,proj,id,ratings){
+function adminComplete(kind,proj,id){
   if(!currentUser||!currentUser.isAdmin) return;
   const list = kind==="general" ? GENERAL : TASKS;
   const t = list.find(x=>String(x.id)===String(id));
@@ -1597,33 +1426,21 @@ function adminComplete(kind,proj,id,ratings){
       toast("這筆任務已被刪除，無法歸檔"); /* 再顯示警語 */
       return;
     }
-    /* 歸檔動作本體不變，只是包成 finish()；有評價時，先把分數存進資料庫，確定存成功才執行 finish()，
-       分數存不進去就不歸檔，避免出現「已歸檔但沒有分數」的資料 */
-    const finish=function(ratingId){
     if(kind==="general"){
-      const idx=GENERAL.findIndex(x=>String(x.id)===String(id)); if(idx<0){ if(ratingId) deleteRatingGroup(ratingId); return; } /* 任務已不在清單：已存的分數一併收回，避免留下沒有歸檔的孤兒分數 */
+      const idx=GENERAL.findIndex(x=>String(x.id)===String(id)); if(idx<0) return;
       const tt=GENERAL[idx];
-      addHistoryEntry("__general", {wiLabel:"",wi:"",task:tt.task,due:tt.due||"",completedDate:todayStr(),persons:tt.persons||[],report:tt.report||"",createdAt:tt.createdAt||"",delayEpisode:tt._delayEpisode||0,ratingId:ratingId||""});
+      addHistoryEntry("__general", {wiLabel:"",wi:"",task:tt.task,due:tt.due||"",completedDate:todayStr(),persons:tt.persons||[],report:tt.report||"",createdAt:tt.createdAt||"",delayEpisode:tt._delayEpisode||0});
       GENERAL.splice(idx,1);
       removeGeneralRecord(tt);
     } else {
-      const idx=TASKS.findIndex(x=>String(x.id)===String(id)); if(idx<0){ if(ratingId) deleteRatingGroup(ratingId); return; } /* 任務已不在清單：已存的分數一併收回，避免留下沒有歸檔的孤兒分數 */
+      const idx=TASKS.findIndex(x=>String(x.id)===String(id)); if(idx<0) return;
       const tt=TASKS[idx];
       const w=workitemById(tt.wi);
-      addHistoryEntry(tt.proj, {wiLabel:w?w.label:"",wi:tt.wi||"",task:tt.task,due:tt.due||"",completedDate:todayStr(),persons:tt.persons||[],report:tt.report||"",createdAt:tt.createdAt||"",delayEpisode:tt._delayEpisode||0,ratingId:ratingId||""});
+      addHistoryEntry(tt.proj, {wiLabel:w?w.label:"",wi:tt.wi||"",task:tt.task,due:tt.due||"",completedDate:todayStr(),persons:tt.persons||[],report:tt.report||"",createdAt:tt.createdAt||"",delayEpisode:tt._delayEpisode||0});
       TASKS.splice(idx,1);
       removeTaskRecord(tt);
     }
     renderApp(); toast("已歸檔至歷程");
-    };
-    if(ratings && ratings.length){
-      const ratingId=newRatingId();
-      return saveRatings(ratingId, t.task, ratings).then(
-        function(){ finish(ratingId); },
-        function(){ toast("績效分數儲存失敗，任務未歸檔，請檢查網路後再試"); }
-      );
-    }
-    finish("");
   }).catch(e=>toast("儲存失敗，請檢查網路"));
 }
 function cycleDeliv(proj,wi,deliv){
@@ -1697,8 +1514,7 @@ function renderHeader(){
     <div class="admin-btn">
       <button onclick="openAdminPanel()">⚙ 管理</button>
       ${pc>0?`<span class="admin-badge">${pc}</span>`:""}
-    </div>
-    <button class="no-print" onclick="openPerformancePanel()">績效</button>` : "";
+    </div>` : "";
   return `<div class="card top-card">
     <div class="top-row">
       <div>
